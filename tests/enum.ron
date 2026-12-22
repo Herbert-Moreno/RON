@@ -1,0 +1,12 @@
+@Enum Gender @then
+    Male
+    Female
+    NonBinary
+@end
+
+@Table Employees(Id, FirstName, LastName, Email, Gender) @then
+    1, "Jeanette", "Penddreth", "jpenddreth0@census.gov", Gender.Female
+    2, "Giavani", "Frediani", "gfrediani1@senate.gov", Gender.Male
+    3, "Noell", "Bea", "nbea2@imageshack.us", Gender.Female
+    4, "Willard", "Valek", "wvalek3@vk.com", Gender.Male
+@end
