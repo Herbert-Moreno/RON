@@ -54,14 +54,10 @@ pub fn tokenize(allocator : std.mem.Allocator, src : []const u8, ls : *std.Array
         }
 
         if (getToken(word.items) != .TK_UNKNOWN) {
-            std.debug.print("{s}", .{word.items});
-            std.debug.print("\n ", .{});
             appendToken(allocator, getToken(word.items), start, end, ls);
             start = end - 1;
             word.clearAndFree(allocator);
         } else if (isSpecial(lexer.current)) {
-            std.debug.print("{s}", .{word.items});
-            std.debug.print("\n ", .{});
             appendToken(allocator, .TK_IDENTIFIER, start, end, ls);
             start = end - 1;
             word.clearAndFree(allocator);

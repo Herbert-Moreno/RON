@@ -1,66 +1,90 @@
 pub const RONParser = @This();
 
 tree : ?[]RON.RONTable,
+backing : std.mem.Allocator,
 owned_src : ?[]const u8,
 
-pub fn init() RONParser {
+pub fn init(allocator : std.mem.Allocator) RONParser {
     return .{
         .tree = null,
+        .backing = allocator,
         .owned_src = null,
     }; 
 }
-pub fn deinit(self : *RONParser, alloc : std.mem.Allocator) void {
+pub fn deinit(self : *RONParser) void {
     if (self.tree) |branches| {
         for (branches) |branch| {
-            branch.deinit(alloc);
+            branch.deinit();
         }
-        alloc.free(branches);
+        self.backing.free(branches);
     }
-    if (self.owned_src) |owned| {
-        alloc.free(owned);
+    if (self.owned_src) |src| {
+        self.backing.free(src);
     }
 }
 
-pub fn parseString(src : []const u8, alloc : std.mem.Allocator) !RONParser {
+pub fn parseFile(path : []const u8, allocator : std.mem.Allocator) !RONParser {
+    const ext: []const u8 = ".ron";
+    if (!(std.mem.count(u8, path, ext) > 0)) {
+        return RON.Errors.ParserErrors.FileExtensionInvalid;
+    }
     var ls : std.ArrayList(RON.RONLexer.RonToken) = .empty;
-    var parser : RONParser = .init();
 
-    RON.RONLexer.tokenize(alloc, src, &ls);
-    defer ls.deinit(alloc);
+    var parser : RONParser = .init(allocator);
+    errdefer parser.deinit();
 
-    try parser.parse(&ls, alloc, src);
-    errdefer parser.deinit(alloc);
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    const io = threaded.io();
+
+    const src = try std.Io.Dir.readFileAlloc(std.Io.Dir.cwd(), io, path, allocator, .unlimited);
+    defer allocator.free(src);
+    
+    RON.RONLexer.tokenize(allocator, src, &ls);
+    defer ls.deinit(allocator);
+
+    try parser.parse(&ls, src);
 
     return parser;
 }
+pub fn parseString(src : []const u8, allocator : std.mem.Allocator) !RONParser {
+    var ls : std.ArrayList(RON.RONLexer.RonToken) = .empty;
 
-pub fn parse(
+    var parser : RONParser = .init(allocator);
+    errdefer parser.deinit();
+
+    RON.RONLexer.tokenize(allocator, src, &ls);
+    defer ls.deinit(allocator);
+
+    try parser.parse(&ls, src);
+
+    return parser;
+}
+fn parse(
         self : *RONParser, 
-        ls : *std.ArrayList(RON.RONLexer.RonToken), 
-        alloc : std.mem.Allocator, 
+        ls : *std.ArrayList(RON.RONLexer.RonToken),
         src : []const u8
     ) !void {
 
-    self.owned_src = try alloc.dupe(u8, src);
+    self.owned_src = try self.backing.dupe(u8, src);
     var idx : usize = 0;
     var current_table_done : bool = true;
     var expecting_params = false;
     while (idx < ls.items.len) : (idx += 1) {
         switch (ls.items[idx].kind) {
             .TK_TABLE => {
-                try self.createTable(ls, alloc, &idx);
+                try self.createTable(ls, &idx);
                 current_table_done = false;
                 expecting_params = true;
             },
             .TK_L_PAREN => {
                 if (expecting_params) {
-                    try self.createParams(ls, alloc, &idx);
+                    try self.createParams(ls, &idx);
                     expecting_params = false;
                 }
             },
             .TK_ENTER_TABLE => {
                 if (!current_table_done) {
-                    try self.createMatrix(ls, alloc, &idx);
+                    try self.createMatrix(ls, &idx);
                 }
             },
             .TK_EXIT_TABLE => {
@@ -71,20 +95,18 @@ pub fn parse(
         }
     }
 }
-
 fn createTable(
         self : *RONParser,
         ls : *std.ArrayList(RON.RONLexer.RonToken),
-        alloc : std.mem.Allocator,
         idx : *usize,
     ) !void {
     if (self.tree) |_| {
-        self.tree = try alloc.realloc(
+        self.tree = try self.backing.realloc(
         self.tree.?, 
         self.tree.?.len + 1
         );
     } else {
-        self.tree = try alloc.alloc(
+        self.tree = try self.backing.alloc(
         RON.RONTable, 
         1
         );
@@ -94,14 +116,14 @@ fn createTable(
     const identifier = self.sliceTok(ls.items[idx.*+1]);
     self.tree.?[length] = .{
         .identifier = identifier,
+        .manager = .init(self.backing),
         .columns = &.{},
         .matrix = &.{},
     };
 }
 fn createParams(
         self : *RONParser, 
-        ls : *std.ArrayList(RON.RONLexer.RonToken), 
-        alloc : std.mem.Allocator,
+        ls : *std.ArrayList(RON.RONLexer.RonToken),
         idx : *usize,
     ) !void {
     std.debug.assert(ls.items[idx.*].kind == .TK_L_PAREN);
@@ -119,9 +141,9 @@ fn createParams(
     }
     if (i >= ls.items.len) return RON.Errors.ParserErrors.UnterminatedParams;
 
-    const cols = try alloc.alloc([]const u8, count);
-
     const table = &self.tree.?[self.tree.?.len - 1];
+    const cols = try table.manager.allocator().alloc([]const u8, count);
+
     var c: usize = 0;
     var j: usize = idx.* + 1;
     while (j < ls.items.len) : (j += 1) {
@@ -146,19 +168,22 @@ inline fn sliceTok(self: *const RONParser, tk: RON.RONLexer.RonToken) []const u8
 }
 fn createMatrix(
         self : *RONParser, 
-        ls : *std.ArrayList(RON.RONLexer.RonToken), 
-        alloc : std.mem.Allocator,
+        ls : *std.ArrayList(RON.RONLexer.RonToken),
         idx : *usize,
     ) !void {
     std.debug.assert(ls.items[idx.*].kind == .TK_ENTER_TABLE);
+    
+    const table = &self.tree.?[self.tree.?.len - 1];
 
     var rows_count: usize = 0;
-    const cols_count : usize = self.tree.?[self.tree.?.len - 1].columns.len;
+    const cols_count : usize = table.columns.len;
     var i: usize = idx.* + 1;
     while (i < ls.items.len) : (i += 1) {
         switch (ls.items[i].kind) {
             .TK_EXIT_TABLE => break,
-            .TK_BREAK_LINE => { if (ls.items[i+1].kind != .TK_EXIT_TABLE) {rows_count += 1;}},
+            .TK_BREAK_LINE => {
+                if (i + 1 < ls.items.len and ls.items[i + 1].kind != .TK_EXIT_TABLE) rows_count += 1;
+            },
             .TK_COMMA, .TK_TAB => {},
             .TK_EOF => return RON.Errors.ParserErrors.TableNotFinished,
             else => {},
@@ -167,11 +192,11 @@ fn createMatrix(
     if (i >= ls.items.len) return RON.Errors.ParserErrors.UnterminatedTableValues;
     if (ls.items[i].kind == .TK_TABLE) return RON.Errors.ParserErrors.UnterminatedTableValues;
 
-    const matrix = try alloc.alloc([]RON.RONTable.Field, rows_count);
+    const matrix = try table.manager.allocator().alloc([]RON.RONTable.Field, rows_count);
     for (0..rows_count) |r| {
-        matrix[r] = try alloc.alloc(RON.RONTable.Field, cols_count);
+        matrix[r] = try table.manager.allocator().alloc(RON.RONTable.Field, cols_count);
         for (0..cols_count) |j| {
-            matrix[r][j].col = &self.tree.?[self.tree.?.len - 1].columns[j];
+            matrix[r][j].col = &table.columns[j];
         }
     }
 
@@ -194,7 +219,7 @@ fn createMatrix(
         }
     }
 
-    self.tree.?[self.tree.?.len - 1].matrix = matrix;
+    table.matrix = matrix;
     idx.* = i;
 }
 fn createValue(self: *const RONParser, text: []const u8) !RON.RONTable.Value {
@@ -217,9 +242,54 @@ fn createValue(self: *const RONParser, text: []const u8) !RON.RONTable.Value {
     return RON.Errors.ParserErrors.InvalidValue;
 }
 
-pub fn getTable(self : *RONParser, id : []const u8) ?RON.RONTable {
+pub fn addTableFromSlice(self : *RONParser,
+    comptime T: type,
+    options : struct {
+        data : [][]T,
+        identifier : []const u8,
+        columns : [][]const u8,
+    }) !void {
+    if (self.tree) |_| {
+        self.tree = try self.backing.realloc(
+        self.tree.?, 
+        self.tree.?.len + 1
+        );
+    } else {
+        self.tree = try self.backing.alloc(
+        RON.RONTable, 
+        1
+        );
+    }
+    const length = self.tree.?.len - 1;
+    const table = &self.tree.?[length];
+    table.manager = .init(self.backing);
+    errdefer table.deinit();
+
+    const columns = try table.manager.allocator().alloc([]const u8, options.columns.len);
+    for (0..columns.len) |i| {
+        columns[i] = try table.manager.allocator().dupe(u8, options.columns[i]);
+    }
+    const matrix = try table.manager.allocator().alloc([]RON.RONTable.Field, options.data.len);
+    for (0..options.data.len) |r| {
+        matrix[r] = try table.manager.allocator().alloc(RON.RONTable.Field, options.columns.len);
+        for (0..options.columns.len) |j| {
+            matrix[r][j].col = &columns[j];
+            matrix[r][j].value = switch (@typeInfo(T)) {
+                .int => .{ .int = @intCast(options.data[r][j]) },
+                .float => .{ .float = @floatCast(options.data[r][j]) },
+                .@"bool" => .{ .boolean = options.data[r][j] },
+                .pointer => .{ .string = try table.manager.allocator().dupe(u8, options.data[r][j]) },
+                else => {}
+            };
+        }
+    }
+    table.identifier = try table.manager.allocator().dupe(u8, options.identifier);
+    table.columns = columns;
+    table.matrix = matrix;
+}
+pub fn getTable(self : *RONParser, id : []const u8) ?*const RON.RONTable {
     if (self.tree) |branches| {
-        for (branches) |branch| {
+        for (branches) |*branch| {
             if (std.mem.eql(u8, id, branch.identifier)) return branch;
         }
     }
