@@ -287,13 +287,13 @@ pub fn addTableFromSlice(self : *RONParser,
     table.columns = columns;
     table.matrix = matrix;
 }
-pub fn getTable(self : *RONParser, id : []const u8) ?*const RON.RONTable {
+pub fn getTable(self : *RONParser, id : []const u8) !*const RON.RONTable {
     if (self.tree) |branches| {
         for (branches) |*branch| {
             if (std.mem.eql(u8, id, branch.identifier)) return branch;
         }
     }
-    return null;
+    return RON.TableErrors.TableNotFound;
 }
 
 const RON = @import("root.zig");

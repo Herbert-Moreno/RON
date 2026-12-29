@@ -1,14 +1,10 @@
 
 test "Cube" {
     var Cube = try RON.RONParser.parseFile("tests/cube.ron", std.testing.allocator);
-    const vert = Cube.getTable("Vertices");
-    const ed = Cube.getTable("Edges");
-    if (vert) |b| {
-        std.debug.print("{f}\n", .{b});
-    }
-    if (ed) |b| {
-        std.debug.print("{f}", .{b});
-    } 
+    const vert = try Cube.getTable("Vertices");
+    const ed = try Cube.getTable("Edges");
+    std.debug.print("{f}\n", .{vert});
+    std.debug.print("{f}", .{ed});
     Cube.deinit();
 }
 

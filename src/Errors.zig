@@ -11,4 +11,6 @@ pub const ParserErrors = error {
 pub const TableErrors = error {
     SliceTypeMismatch,
     TableNotFound,
+    ColumnNotFound,
+    RowIndexOutOfRange,
 };

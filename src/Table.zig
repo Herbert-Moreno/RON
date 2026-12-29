@@ -25,8 +25,9 @@ pub fn format(self : RONTable, writer : *std.Io.Writer) std.Io.Writer.Error!void
     try writer.print("}}", .{});
 }
 
-///The return slice of fields needs to be freed;
-pub fn getCol(self : *const RONTable, allocator : std.mem.Allocator, col : []const u8) !?[]Field {
+///Returns the allocated array of Fields from the matrix selected by it's column;
+///The return needs to be freed;
+pub fn getCol(self : *const RONTable, allocator : std.mem.Allocator, col : []const u8) ![]Field {
     var idx : ?usize = null;
 
     for (self.columns, 0..) |item, i| {
@@ -35,7 +36,7 @@ pub fn getCol(self : *const RONTable, allocator : std.mem.Allocator, col : []con
             break;
         }
     }
-    const id = idx orelse return null;
+    const id = idx orelse return RON.TableErrors.ColumnNotFound;
 
     const res = try allocator.alloc(Field, self.matrix.len);
     errdefer allocator.free(res);
@@ -45,37 +46,46 @@ pub fn getCol(self : *const RONTable, allocator : std.mem.Allocator, col : []con
     }
     return res;
 }
-///Returns the allocated slice of Fields from the matrix selected by it's row;
-///The returned slice needs to be freed;
-pub fn getRow(self : *const RONTable, allocator : std.mem.Allocator, row : usize) !?[]Field {
-    if (row >= self.matrix.len) {return null;}
-
-    const res = try allocator.alloc(Field, self.columns.len);
-    errdefer allocator.free(res);
-    
-    for (0..self.columns.len) |i| {
-        res[i] = self.matrix[row][i];
-    }
-    return res;
-}
-///Returns the Field from the matrix selected by it's row and col;
-pub fn getField(self : *const RONTable, row : usize, col : []const u8) ?Field {
+pub fn getColSlice(self : *const RONTable, comptime T : type, allocator : std.mem.Allocator, col : []const u8) ![]T {
     var idx : ?usize = null;
 
     for (self.columns, 0..) |item, i| {
         if (std.mem.eql(u8, item, col)) {
             idx = i;
+            break;
         }
     }
-    const id = idx orelse return null;
+    const id = idx orelse return RON.TableErrors.ColumnNotFound;
 
-    if (row < self.matrix.len) {
-        return self.matrix[row][id];
+    const res = try allocator.alloc(T, self.matrix.len);
+    errdefer allocator.free(res);
+    
+    for (0..self.matrix.len) |i| {
+        const v = self.matrix[i][id].value;
+        res[i] = switch (@typeInfo(T)) {
+            .int => switch (v) {
+                .int => |x| @intCast(x),
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .float => switch (v) {
+                .float => |x| @floatCast(x),
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .@"bool" => switch (v) {
+                .boolean => |x| x,
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .pointer => switch (v) {
+                .string => |x| x,
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            else => @compileError("unsupported T for tableToSlice"),
+        };
     }
-    return null;
+    return res;
 }
-///use helper freeMatrix(matrix, allocator); for dealocating the matrix;
-pub fn getExceptCol(self : *const RONTable, allocator : std.mem.Allocator, exception : []const u8) !?[][]Field {
+///use helper freeTable(allocator, Table); for dealocating the matrix;
+pub fn getExceptCol(self : *const RONTable, allocator : std.mem.Allocator, exception : []const u8) ![][]Field {
     var idx : ?usize = null;
 
     for (self.columns, 0..) |item, i| {
@@ -83,7 +93,7 @@ pub fn getExceptCol(self : *const RONTable, allocator : std.mem.Allocator, excep
             idx = i;
         }
     }
-    const id = idx orelse return null;
+    const id = idx orelse return RON.TableErrors.ColumnNotFound;
     var mat = try allocator.alloc([]Field, self.matrix.len);
     var allocated_rows: usize = 0;
     errdefer {
@@ -103,7 +113,118 @@ pub fn getExceptCol(self : *const RONTable, allocator : std.mem.Allocator, excep
     }
     return mat;
 }
+pub fn getExceptColSlice(self : *const RONTable, comptime T : type, allocator : std.mem.Allocator, exception : []const u8) ![][]T {
+    var idx : ?usize = null;
+
+    for (self.columns, 0..) |item, i| {
+        if (std.mem.eql(u8, item, exception)) {
+            idx = i;
+        }
+    }
+    const id = idx orelse return RON.TableErrors.ColumnNotFound;
+    var mat = try allocator.alloc([]T, self.matrix.len);
+    var allocated_rows: usize = 0;
+    errdefer {
+        for (mat[0..allocated_rows]) |row| allocator.free(row);
+        allocator.free(mat);
+    }
+
+    for (0..self.matrix.len) |i| {
+        mat[i] = try allocator.alloc(T, self.columns.len - 1);
+        allocated_rows += 1;
+        var c: usize = 0;
+        for (0..self.columns.len) |j| {
+            if (j == id) continue;
+            const v = self.matrix[i][j].value;
+            mat[i][c] = switch (@typeInfo(T)) {
+                .int => switch (v) {
+                    .int => |x| @intCast(x),
+                    else => return RON.TableErrors.SliceTypeMismatch,
+                },
+                .float => switch (v) {
+                    .float => |x| @floatCast(x),
+                    else => return RON.TableErrors.SliceTypeMismatch,
+                },
+                .@"bool" => switch (v) {
+                    .boolean => |x| x,
+                    else => return RON.TableErrors.SliceTypeMismatch,
+                },
+                .pointer => switch (v) {
+                    .string => |x| x,
+                    else => return RON.TableErrors.SliceTypeMismatch,
+                },
+                else => @compileError("unsupported T for tableToSlice"),
+            };
+            c += 1;
+        }
+    }
+    return mat;
+}
+
+///Returns the allocated array of Fields from the matrix selected by it's row;
+///The return needs to be freed;
+pub fn getRow(self : *const RONTable, allocator : std.mem.Allocator, row : usize) ![]Field {
+    if (row >= self.matrix.len) {return RON.TableErrors.RowIndexOutOfRange;}
+
+    const res = try allocator.alloc(Field, self.columns.len);
+    errdefer allocator.free(res);
+    
+    for (0..self.columns.len) |i| {
+        res[i] = self.matrix[row][i];
+    }
+    return res;
+}
+pub fn getRowSlice(self : *const RONTable, comptime T : type, allocator : std.mem.Allocator, row : usize) ![]T {
+    if (row >= self.matrix.len) {return RON.TableErrors.RowIndexOutOfRange;}
+
+    const res = try allocator.alloc(T, self.columns.len);
+    errdefer allocator.free(res);
+    
+    for (0..self.columns.len) |i| {
+        const v = self.matrix[row][i].value;
+        res[i] = switch (@typeInfo(T)) {
+            .int => switch (v) {
+                .int => |x| @intCast(x),
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .float => switch (v) {
+                .float => |x| @floatCast(x),
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .@"bool" => switch (v) {
+                .boolean => |x| x,
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            .pointer => switch (v) {
+                .string => |x| x,
+                else => return RON.TableErrors.SliceTypeMismatch,
+            },
+            else => @compileError("unsupported T for tableToSlice"),
+        };
+    }
+    return res;
+}
+
+
+///Returns the Field from the matrix selected by it's row and col;
+pub fn getField(self : *const RONTable, row : usize, col : []const u8) Field {
+    var idx : ?usize = null;
+
+    for (self.columns, 0..) |item, i| {
+        if (std.mem.eql(u8, item, col)) {
+            idx = i;
+        }
+    }
+    const id = idx orelse return RON.TableErrors.ColumnNotFound;
+
+    if (row < self.matrix.len) {
+        return self.matrix[row][id];
+    }
+    return RON.TableErrors.RowIndexOutOfRange;
+}
+
 /// Returns a slice of type T, the T type needs to match all the values in the Table Matrix 
+/// Use freeTableToSlice() helper for dealocating;
 pub fn tableToSlice(self : *const RONTable, comptime T : type, allocator : std.mem.Allocator) ![][]T {
     var slice = try allocator.alloc([]T, self.matrix.len);
     var allocated_rows : usize = 0;
@@ -140,7 +261,15 @@ pub fn tableToSlice(self : *const RONTable, comptime T : type, allocator : std.m
     }
     return slice;
 }
-
+/// Helper function for dealocating slice created by tableToSlice();
+pub fn freeTableToSlice(comptime T : type, allocator : std.mem.Allocator, slice : [][]T) void {
+    for (slice) |v| allocator.free(v);
+    allocator.free(slice);
+}
+pub fn freeTable(allocator : std.mem.Allocator, table : [][]Field) void {
+    for (table) |v| allocator.free(v);
+    allocator.free(table);
+}
 pub fn deinit(self : *const RONTable) void {
     self.manager.deinit();
 }

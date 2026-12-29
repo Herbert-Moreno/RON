@@ -17,7 +17,7 @@ test "FromSlice" {
         .columns = @constCast(&cols),
     });
 
-    const t = p.getTable("Nums") orelse return RON.TableErrors.TableNotFound;
+    const t = try p.getTable("Nums");
     std.debug.print("{f}\n", .{t});
 
     const back = try t.tableToSlice(i64, std.testing.allocator);

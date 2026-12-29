@@ -3,9 +3,7 @@ const std = @import("std");
 
 test "Square" {
     var Square = try RON.RONParser.parseFile("tests/square.ron", std.testing.allocator);
-    const vert = Square.getTable("Vertices");
-    if (vert) |b| {
-        std.debug.print("{f}\n", .{b});
-    }
+    const vert = try Square.getTable("Vertices");
+    std.debug.print("{f}\n", .{vert});
     Square.deinit();
 }

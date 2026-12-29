@@ -13,6 +13,6 @@ test "Employees" {
     var ron = try RON.RONParser.parseString(employees, std.testing.allocator);
     defer ron.deinit();
 
-    const employees_t = ron.getTable("Employees") orelse RON.TableErrors.TableNotFound;
+    const employees_t = try ron.getTable("Employees");
     std.debug.print("{f}\n", .{employees_t});
 }
